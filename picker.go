@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -54,6 +55,7 @@ type model struct {
 	textInput      textinput.Model
 	searchQuery    string
 	filteredRecipe []recipe
+	msgs           i18nMessages
 }
 
 var runRecipe string
@@ -109,7 +111,7 @@ func initialModel() model {
 		scanner := bufio.NewScanner(f)
 		var lastComment string
 		var currentGroup string = "General" // Default group for recipes without [group]
-		
+
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if groupMatches := groupRegex.FindStringSubmatch(line); groupMatches != nil {
@@ -133,17 +135,17 @@ func initialModel() model {
 					lastComment = ""
 					continue
 				}
-				
+
 				recipe := recipe{
 					name:        name,
 					description: lastComment,
 				}
-				
+
 				// Add recipe to its group (our group-based categorization)
 				recipesByCat[currentGroup] = append(recipesByCat[currentGroup], recipe)
 				// Also add to allRecipes for search functionality (from main)
 				allRecipes = append(allRecipes, recipe)
-				
+
 				// Add category to list if not already present
 				categoryExists := false
 				for _, cat := range categories {
@@ -155,7 +157,7 @@ func initialModel() model {
 				if !categoryExists {
 					categories = append(categories, currentGroup)
 				}
-				
+
 				lastComment = ""
 			}
 		}
@@ -184,6 +186,7 @@ func initialModel() model {
 		showSearch:     false,
 		textInput:      ti,
 		searchQuery:    "",
+		msgs:           currentMessages(),
 	}
 }
 
@@ -344,9 +347,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+func (m model) i18n() i18nMessages {
+	if m.msgs.HeaderTitle == "" {
+		return catalogs["en"]
+	}
+	return m.msgs
+}
+
+func (m model) displayCategory(cat string) string {
+	if cat == "General" {
+		return m.i18n().DefaultCategory
+	}
+	return cat
+}
+
 func (m model) headerView() string {
+	msgs := m.i18n()
 	var header strings.Builder
-	title := titleStyle.Render("Available ujust recipes")
+	title := titleStyle.Render(msgs.HeaderTitle)
 	line := strings.Repeat("─", max(0, m.width-lipgloss.Width(title)-2)) // -2 to account for border
 	header.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, "\n┌\n│", title, line, "\n┐\n│") + "\n")
 
@@ -355,12 +373,12 @@ func (m model) headerView() string {
 	} else {
 		left := ""
 		if m.currentTab > 0 {
-			left = m.categories[m.currentTab-1]
+			left = m.displayCategory(m.categories[m.currentTab-1])
 		}
-		center := catSelected.Render(m.categories[m.currentTab])
+		center := catSelected.Render(m.displayCategory(m.categories[m.currentTab]))
 		right := ""
 		if m.currentTab < len(m.categories)-1 {
-			right = m.categories[m.currentTab+1]
+			right = m.displayCategory(m.categories[m.currentTab+1])
 		}
 		leftSide := zone.Mark("leftTab", catArrow.Render("← ")+catSide.Render(left))
 		rightSide := zone.Mark("rightTab", catSide.Render(right)+catArrow.Render(" →"))
@@ -369,12 +387,12 @@ func (m model) headerView() string {
 	}
 
 	header.WriteString(m.divider() + "\n")
-	topControlText := "← → Change Category | ↑ ↓ Navigate Recipes"
-	bottomControlText := "s: Toggle Search | c: Toggle Code | Enter: Select | Esc: Exit"
+	topControlText := msgs.TopControl
+	bottomControlText := msgs.BottomControl
 	if m.showSearch {
-		topControlText = "↑ ↓ Navigate Recipes"
+		topControlText = msgs.TopControlSearch
 		if m.textInput.Focused() {
-			bottomControlText = "s: Toggle Search | c: Toggle Code | Enter: Select | Esc: Unfocus Search"
+			bottomControlText = msgs.BottomControlSearch
 		}
 	}
 	// 2 (border) for total of 2, same for the function below
@@ -385,13 +403,14 @@ func (m model) headerView() string {
 }
 
 func (m model) footerView() string {
+	msgs := m.i18n()
 	var descBlock string
 	r := recipe{}
 	if len(m.currentRecipes()) > m.selectedRecipe {
 		r = m.currentRecipes()[m.selectedRecipe]
 	}
 	// 2 (border) + 2 (padding) for total of 4, same for two function below
-	selected := m.renderTextBlockCustom("Selected: "+selectedRecipe.Render(r.name), 4, lipgloss.Left)
+	selected := m.renderTextBlockCustom(msgs.SelectedPrefix+selectedRecipe.Render(r.name), 4, lipgloss.Left)
 	desc := ""
 	if r.description != "" {
 		desc = m.renderTextBlockCustom(r.description, 4, lipgloss.Left)
@@ -417,10 +436,11 @@ func (m model) codeHeaderView() string {
 }
 
 func (m model) View() string {
+	msgs := m.i18n()
 	if m.tooSmall {
 		// -2 to account for border
 		style := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Align(lipgloss.Center, lipgloss.Center).Height(m.height - 2).Width(min(m.actualWidth, m.width) - 2)
-		return style.Render("Your terminal size is too small.\nPlease resize the terminal window.")
+		return style.Render(msgs.TerminalTooSmall)
 	}
 
 	recipeList := m.currentRecipes()
@@ -436,7 +456,7 @@ func (m model) View() string {
 	m.mainViewport.SetContent(strings.Join(recipeLines, "\n"))
 
 	if !m.ready {
-		return "\n  Initializing..."
+		return msgs.Initializing
 	}
 
 	mainView := fmt.Sprintf("%s\n%s\n%s", m.headerView(), zone.Mark("mainViewport", m.mainViewport.View()), m.footerView())
@@ -488,7 +508,9 @@ func wrap(s string, limit int) string {
 	line := ""
 
 	for _, word := range words {
-		if len(line)+len(word)+1 > limit {
+		wordLen := utf8.RuneCountInString(word)
+		lineLen := utf8.RuneCountInString(line)
+		if lineLen > 0 && lineLen+wordLen+1 > limit {
 			result.WriteString(line + "\n")
 			line = word
 		} else {
@@ -585,9 +607,11 @@ func (m model) renderTextBlockCustom(s string, padding int, position lipgloss.Po
 }
 
 func main() {
+	msgs := currentMessages()
+
 	// Check for version flag
 	if len(os.Args) > 1 && (os.Args[1] == "-v" || os.Args[1] == "--version") {
-		fmt.Printf("ujust-picker version %s, commit %s, built at %s\n", version, commit, date)
+		fmt.Printf(msgs.VersionFormat, version, commit, date)
 		return
 	}
 
@@ -600,13 +624,13 @@ func main() {
 		tea.WithMouseCellMotion(),
 	)
 	if _, err := p.Run(); err != nil {
-		fmt.Println("Error running program:", err)
+		fmt.Println(msgs.ErrorRunningProgram, err)
 		os.Exit(1)
 	}
 
 	if runRecipe != "" {
 		fmt.Print("\033[2J\033[H")
-		fmt.Printf("Running recipe: %s...\n\n", runRecipe)
+		fmt.Printf(msgs.RunningRecipeFormat, runRecipe)
 		cmd := exec.Command("ujust", runRecipe)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
